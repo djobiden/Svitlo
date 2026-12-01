@@ -65,6 +65,8 @@ jobs:
                     <intent-filter>
                         <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
                         <action android:name="ua.svitlo.SET_QUEUE"/>
+                        <action android:name="ua.svitlo.NEXT_DAY"/>
+                        <action android:name="ua.svitlo.REFRESH"/>
                     </intent-filter>
                     <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info"/>
                 </receiver>
@@ -91,6 +93,10 @@ jobs:
                 <TextView android:id="@+id/title" android:layout_width="0dp" android:layout_weight="1"
                     android:layout_height="wrap_content" android:text="Графік погодинних відключень"
                     android:textColor="#757575" android:textSize="12sp" android:maxLines="1"/>
+                <TextView android:id="@+id/refresh" android:text="↻"
+                    android:layout_width="36dp" android:layout_height="28dp" android:gravity="center"
+                    android:textColor="#EA6A2B" android:textSize="22sp" android:textStyle="bold"
+                    android:layout_marginEnd="4dp"/>
                 <TextView android:id="@+id/tab1" android:text="2.1"
                     android:layout_width="44dp" android:layout_height="28dp" android:gravity="center"
                     android:textStyle="bold"/>
@@ -193,19 +199,30 @@ jobs:
             fun raw(c: Context, q: String) = p(c).getString("raw_$q", null)
             fun online(c: Context) = p(c).getBoolean("ok", false)
 
-            /** Без інтернету збережені дані не чіпаємо. */
+            fun err(c: Context) = p(c).getString("err", "") ?: ""
+
+            /** Без інтернету збережені дані не чіпаємо. Кожна черга окремо. */
             fun refresh(c: Context) {
-                try {
-                    for (q in QUEUES) {
-                        val conn = URL(API + q).openConnection().apply { connectTimeout = 10000; readTimeout = 10000 }
-                        val body = conn.getInputStream().bufferedReader().readText()
+                var ok = true; var msg = ""
+                for (q in QUEUES) {
+                    try {
+                        val conn = (URL(API + q).openConnection() as java.net.HttpURLConnection).apply {
+                            connectTimeout = 15000; readTimeout = 15000
+                            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile Safari/537.36")
+                            setRequestProperty("Accept", "application/json, text/plain, */*")
+                            setRequestProperty("Origin", "https://svitlo.oe.if.ua")
+                            setRequestProperty("Referer", "https://svitlo.oe.if.ua/")
+                        }
+                        val code = conn.responseCode
+                        if (code != 200) throw Exception("HTTP $code")
+                        val body = conn.inputStream.bufferedReader().readText()
                         JSONArray(body) // перевірка
                         p(c).edit().putString("raw_$q", body).apply()
+                    } catch (e: Exception) {
+                        ok = false; msg = "$q: ${e.javaClass.simpleName} ${e.message}".take(120)
                     }
-                    p(c).edit().putBoolean("ok", true).apply()
-                } catch (_: Exception) {
-                    p(c).edit().putBoolean("ok", false).apply()
                 }
+                p(c).edit().putBoolean("ok", ok).putString("err", msg).apply()
             }
         }
 
@@ -230,6 +247,8 @@ jobs:
             }
             override fun onReceive(c: Context, i: Intent) {
                 super.onReceive(c, i)
+                if (i.action == ACTION_Q || i.action == ACTION_DAY || i.action == ACTION_REFRESH)
+                    WorkManager.getInstance(c).enqueue(OneTimeWorkRequestBuilder<RefreshWorker>().build())
                 when (i.action) {
                     ACTION_Q -> { Repo.setQueue(c, i.getStringExtra("q") ?: QUEUES[0]); Repo.setDay(c, 0); updateAll(c) }
                     ACTION_DAY -> { Repo.setDay(c, Repo.day(c) + 1); updateAll(c) }
@@ -239,6 +258,7 @@ jobs:
             companion object {
                 const val ACTION_Q = "ua.svitlo.SET_QUEUE"
                 const val ACTION_DAY = "ua.svitlo.NEXT_DAY"
+                const val ACTION_REFRESH = "ua.svitlo.REFRESH"
 
                 private fun pi(c: Context, code: Int, i: Intent) = PendingIntent.getBroadcast(c, code, i,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -255,9 +275,10 @@ jobs:
                         v.setOnClickPendingIntent(id, pi(c, idx,
                             Intent(c, SvitloWidget::class.java).setAction(ACTION_Q).putExtra("q", QUEUES[idx])))
                     }
+                    v.setOnClickPendingIntent(R.id.refresh, pi(c, 11, Intent(c, SvitloWidget::class.java).setAction(ACTION_REFRESH)))
                     v.setOnClickPendingIntent(R.id.chart, pi(c, 10, Intent(c, SvitloWidget::class.java).setAction(ACTION_DAY)))
                     val list = try { Repo.raw(c, q)?.let { days(it, q) } } catch (e: Exception) { null }
-                    val bmp = if (list.isNullOrEmpty()) empty() else {
+                    val bmp = if (list.isNullOrEmpty()) empty(Repo.err(c)) else {
                         val idx = Repo.day(c) % list.size
                         draw(list[idx], q, Repo.online(c), list.size > 1)
                     }
@@ -274,9 +295,11 @@ jobs:
                     p.textAlign = Paint.Align.CENTER; drawText(t, cx, y, p); p.textAlign = Paint.Align.LEFT
                 }
 
-                private fun empty(): Bitmap {
-                    val b = Bitmap.createBitmap(900, 200, Bitmap.Config.ARGB_8888)
-                    Canvas(b).center("Немає даних. Потрібен інтернет.", 450f, 100f, paint(36f, GRAY))
+                private fun empty(e: String): Bitmap {
+                    val b = Bitmap.createBitmap(900, 240, Bitmap.Config.ARGB_8888)
+                    val cv = Canvas(b)
+                    cv.center("Немає даних. Торкніться 2.1 / 6.1", 450f, 90f, paint(36f, GRAY))
+                    if (e.isNotEmpty()) cv.center(e, 450f, 160f, paint(26f, CRIMSON))
                     return b
                 }
 
