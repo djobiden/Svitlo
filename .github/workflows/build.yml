@@ -276,11 +276,10 @@ jobs:
                             Intent(c, SvitloWidget::class.java).setAction(ACTION_Q).putExtra("q", QUEUES[idx])))
                     }
                     v.setOnClickPendingIntent(R.id.refresh, pi(c, 11, Intent(c, SvitloWidget::class.java).setAction(ACTION_REFRESH)))
-                    v.setOnClickPendingIntent(R.id.chart, pi(c, 10, Intent(c, SvitloWidget::class.java).setAction(ACTION_DAY)))
+                    v.setOnClickPendingIntent(R.id.chart, pi(c, 10, Intent(c, SvitloWidget::class.java).setAction(ACTION_REFRESH)))
                     val list = try { Repo.raw(c, q)?.let { days(it, q) } } catch (e: Exception) { null }
                     val bmp = if (list.isNullOrEmpty()) empty(Repo.err(c)) else {
-                        val idx = Repo.day(c) % list.size
-                        draw(list[idx], q, Repo.online(c), list.size > 1)
+                        draw(list, q, Repo.online(c))
                     }
                     v.setImageViewBitmap(R.id.chart, bmp)
                     ids.forEach { m.updateAppWidget(it, v) }
@@ -305,17 +304,26 @@ jobs:
 
                 private fun hhmm(m: Int) = "%02d:%02d".format(m / 60 % 24, m % 60)
 
-                private fun draw(d: Day, q: String, online: Boolean, multi: Boolean): Bitmap {
-                    val W = 900; val pad = 20f
-                    val n = maxOf(d.iv.size, 1)
-                    val H = 270 + n * 112 + 70
-                    val bmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
+                private fun draw(ds: List<Day>, q: String, online: Boolean): Bitmap {
+                    val cols = ds.take(2); val W = 900; val gap = 40
+                    val H = 270 + cols.maxOf { maxOf(it.iv.size, 1) } * 112 + 70
+                    val bmp = Bitmap.createBitmap(W * cols.size + gap * (cols.size - 1), H, Bitmap.Config.ARGB_8888)
                     val cv = Canvas(bmp)
+                    cols.forEachIndexed { i, d ->
+                        cv.save(); cv.translate(i * (W + gap).toFloat(), 0f)
+                        drawDay(cv, d, q, online)
+                        cv.restore()
+                    }
+                    return bmp
+                }
+
+                private fun drawDay(cv: Canvas, d: Day, q: String, online: Boolean) {
+                    val W = 900; val pad = 20f
                     // бейдж дати
                     cv.drawRoundRect(pad, 10f, pad + 320f, 86f, 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ORANGE })
                     cv.center(d.date, pad + 160f, 66f, paint(44f, 0xFFFFFFFF.toInt()))
                     val now = SimpleDateFormat("HH:mm", Locale.US).format(Date())
-                    cv.drawText("Станом на $now" + if (multi) "  ›" else "", pad, 130f, paint(30f, 0xFF222222.toInt()))
+                    cv.drawText("Станом на $now", pad, 130f, paint(30f, 0xFF222222.toInt()))
                     // бейдж черги
                     val qx = W - pad - 170f
                     cv.drawRoundRect(qx, 10f, qx + 170f, 180f, 18f, 18f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ORANGE })
@@ -350,7 +358,6 @@ jobs:
                     var upd = "Оновлено ${d.created}"
                     if (!online) upd += " · офлайн"
                     cv.center(upd, W / 2f, y + 36f, paint(30f, GRAY))
-                    return bmp
                 }
             }
         }
