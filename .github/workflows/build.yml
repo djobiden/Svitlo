@@ -1,1 +1,298 @@
 
+name: Build APK
+'on':
+  workflow_dispatch:
+  push:
+    branches:
+    - main
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: gradle/actions/setup-gradle@v4
+      with:
+        gradle-version: '8.7'
+    - name: Generate project and build
+      run: |
+        set -e
+        mkdir -p .
+        cat > settings.gradle.kts <<'EOF_FILE'
+        pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+        dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+        rootProject.name = "svitlo"
+        include(":app")
+        EOF_FILE
+        mkdir -p .
+        cat > build.gradle.kts <<'EOF_FILE'
+        plugins {
+            id("com.android.application") version "8.5.2" apply false
+            id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+        }
+        EOF_FILE
+        mkdir -p .
+        cat > gradle.properties <<'EOF_FILE'
+        android.useAndroidX=true
+        org.gradle.jvmargs=-Xmx2g
+        EOF_FILE
+        mkdir -p app
+        cat > app/build.gradle.kts <<'EOF_FILE'
+        plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
+        android {
+            namespace = "ua.svitlo"
+            compileSdk = 34
+            defaultConfig { applicationId = "ua.svitlo"; minSdk = 26; targetSdk = 34; versionCode = 1; versionName = "1.0" }
+            compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+            kotlinOptions { jvmTarget = "17" }
+        }
+        dependencies { implementation("androidx.work:work-runtime:2.9.1") }
+        EOF_FILE
+        mkdir -p app/src/main
+        cat > app/src/main/AndroidManifest.xml <<'EOF_FILE'
+        <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="Світло" android:theme="@android:style/Theme.Material.NoActionBar">
+                <activity android:name="ua.svitlo.MainActivity" android:exported="true">
+                    <intent-filter>
+                        <action android:name="android.intent.action.MAIN"/>
+                        <category android:name="android.intent.category.LAUNCHER"/>
+                    </intent-filter>
+                </activity>
+                <receiver android:name="ua.svitlo.SvitloWidget" android:exported="false">
+                    <intent-filter>
+                        <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+                        <action android:name="ua.svitlo.SET_QUEUE"/>
+                    </intent-filter>
+                    <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info"/>
+                </receiver>
+            </application>
+        </manifest>
+        EOF_FILE
+        mkdir -p app/src/main/res/xml
+        cat > app/src/main/res/xml/widget_info.xml <<'EOF_FILE'
+        <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+            android:minWidth="250dp" android:minHeight="110dp"
+            android:targetCellWidth="4" android:targetCellHeight="2"
+            android:updatePeriodMillis="1800000"
+            android:initialLayout="@layout/widget"
+            android:resizeMode="horizontal|vertical"/>
+        EOF_FILE
+        mkdir -p app/src/main/res/layout
+        cat > app/src/main/res/layout/widget.xml <<'EOF_FILE'
+        <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+            android:layout_width="match_parent" android:layout_height="match_parent"
+            android:orientation="vertical" android:padding="12dp"
+            android:background="@drawable/bg">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:gravity="center_vertical" android:orientation="horizontal">
+                <TextView android:id="@+id/title" android:layout_width="0dp" android:layout_weight="1"
+                    android:layout_height="wrap_content" android:text="Черга 2.1"
+                    android:textColor="#FFFFFF" android:textSize="16sp" android:textStyle="bold"/>
+                <TextView android:id="@+id/tab1" android:text="2.1"
+                    android:layout_width="48dp" android:layout_height="30dp" android:gravity="center"
+                    android:textColor="#FFFFFF" android:textStyle="bold"/>
+                <TextView android:id="@+id/tab2" android:text="6.1"
+                    android:layout_width="48dp" android:layout_height="30dp" android:gravity="center"
+                    android:layout_marginStart="6dp" android:textColor="#FFFFFF" android:textStyle="bold"/>
+            </LinearLayout>
+            <ImageView android:id="@+id/chart" android:layout_width="match_parent"
+                android:layout_height="0dp" android:layout_weight="1" android:layout_marginTop="8dp"
+                android:scaleType="fitCenter"/>
+            <TextView android:id="@+id/status" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:textColor="#9CA3AF" android:textSize="11sp"/>
+        </LinearLayout>
+        EOF_FILE
+        mkdir -p app/src/main/res/drawable
+        cat > app/src/main/res/drawable/bg.xml <<'EOF_FILE'
+        <shape xmlns:android="http://schemas.android.com/apk/res/android">
+            <solid android:color="#111827"/><corners android:radius="20dp"/>
+        </shape>
+        EOF_FILE
+        mkdir -p app/src/main/res/drawable
+        cat > app/src/main/res/drawable/tab_on.xml <<'EOF_FILE'
+        <shape xmlns:android="http://schemas.android.com/apk/res/android">
+            <solid android:color="#2563EB"/><corners android:radius="10dp"/>
+        </shape>
+        EOF_FILE
+        mkdir -p app/src/main/res/drawable
+        cat > app/src/main/res/drawable/tab_off.xml <<'EOF_FILE'
+        <shape xmlns:android="http://schemas.android.com/apk/res/android">
+            <solid android:color="#374151"/><corners android:radius="10dp"/>
+        </shape>
+        EOF_FILE
+        mkdir -p app/src/main/java/ua/svitlo
+        cat > app/src/main/java/ua/svitlo/MainActivity.kt <<'EOF_FILE'
+        package ua.svitlo
+        import android.app.Activity
+        import android.os.Bundle
+        import android.widget.TextView
+        class MainActivity : Activity() {
+            override fun onCreate(b: Bundle?) {
+                super.onCreate(b)
+                setContentView(TextView(this).apply { text = "Додайте віджет «Світло» на робочий стіл (довге натискання → Віджети)"; textSize = 18f; setPadding(48, 96, 48, 48) })
+            }
+        }
+        EOF_FILE
+        mkdir -p app/src/main/java/ua/svitlo
+        cat > app/src/main/java/ua/svitlo/SvitloWidget.kt <<'EOF_FILE'
+        package ua.svitlo
+
+        import android.app.PendingIntent
+        import android.appwidget.AppWidgetManager
+        import android.appwidget.AppWidgetProvider
+        import android.content.ComponentName
+        import android.content.Context
+        import android.content.Intent
+        import android.graphics.*
+        import android.widget.RemoteViews
+        import androidx.work.*
+        import org.json.JSONArray
+        import org.json.JSONObject
+        import java.net.URL
+        import java.text.SimpleDateFormat
+        import java.util.*
+        import java.util.concurrent.TimeUnit
+
+        const val API = "https://be-svitlo.oe.if.ua/schedule-by-queue?queue="
+        val QUEUES = listOf("2.1", "6.1")
+
+        const val C_ON = 0xFF22C55E.toInt()    // світло є
+        const val C_OFF = 0xFFEF4444.toInt()   // відключення
+        const val C_MAYBE = 0xFFF59E0B.toInt() // інший статус
+        const val C_NONE = 0xFF4B5563.toInt()  // графік не опубліковано
+
+        fun mins(s: String): Int { val p = s.trim().split(":"); return p[0].toInt() * 60 + p[1].toInt() }
+
+        /** JSON API -> (дата, 48 символів по 30 хв: '1' є, '0' нема, '2' інше, '3' нема графіка) */
+        fun parse(body: String, q: String): Pair<String, String> {
+            val arr = JSONArray(body)
+            val today = SimpleDateFormat("dd.MM.yyyy", Locale.US).format(Date())
+            var day: JSONObject? = null
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                if (o.optString("eventDate") == today) day = o
+            }
+            if (day == null && arr.length() > 0) day = arr.getJSONObject(0)
+            if (day == null) return today to "3".repeat(48)
+            val cells = CharArray(48) { '1' }
+            val list = day.optJSONObject("queues")?.optJSONArray(q) ?: JSONArray()
+            for (i in 0 until list.length()) {
+                val it = list.getJSONObject(i)
+                val a = mins(it.getString("from")); val b = mins(it.getString("to"))
+                val ch = if (it.optInt("status", 1) == 1) '0' else '2'
+                for (c in 0 until 48) if (c * 30 < b && (c + 1) * 30 > a) cells[c] = ch
+            }
+            return day.optString("eventDate", today) to String(cells)
+        }
+
+        object Repo {
+            private fun p(c: Context) = c.getSharedPreferences("svitlo", Context.MODE_PRIVATE)
+            fun queue(c: Context) = p(c).getString("q", QUEUES[0])!!
+            fun setQueue(c: Context, q: String) = p(c).edit().putString("q", q).apply()
+            fun cached(c: Context, q: String): Pair<String, String>? {
+                val s = p(c).getString("d_$q", null) ?: return null
+                return s.substringBefore("|") to s.substringAfter("|")
+            }
+            fun ts(c: Context) = p(c).getLong("ts", 0)
+            fun online(c: Context) = p(c).getBoolean("ok", false)
+
+            /** Без інтернету кеш не чіпаємо. */
+            fun refresh(c: Context) {
+                try {
+                    for (q in QUEUES) {
+                        val conn = URL(API + q).openConnection().apply { connectTimeout = 10000; readTimeout = 10000 }
+                        val (d, s) = parse(conn.getInputStream().bufferedReader().readText(), q)
+                        p(c).edit().putString("d_$q", "$d|$s").apply()
+                    }
+                    p(c).edit().putLong("ts", System.currentTimeMillis()).putBoolean("ok", true).apply()
+                } catch (_: Exception) {
+                    p(c).edit().putBoolean("ok", false).apply()
+                }
+            }
+        }
+
+        class RefreshWorker(c: Context, w: WorkerParameters) : Worker(c, w) {
+            override fun doWork(): Result {
+                Repo.refresh(applicationContext)
+                SvitloWidget.updateAll(applicationContext)
+                return Result.success()
+            }
+        }
+
+        class SvitloWidget : AppWidgetProvider() {
+            override fun onEnabled(c: Context) {
+                val wm = WorkManager.getInstance(c)
+                wm.enqueueUniquePeriodicWork("svitlo", ExistingPeriodicWorkPolicy.KEEP,
+                    PeriodicWorkRequestBuilder<RefreshWorker>(15, TimeUnit.MINUTES).build())
+                wm.enqueue(OneTimeWorkRequestBuilder<RefreshWorker>().build())
+            }
+            override fun onUpdate(c: Context, m: AppWidgetManager, ids: IntArray) {
+                updateAll(c)
+                WorkManager.getInstance(c).enqueue(OneTimeWorkRequestBuilder<RefreshWorker>().build())
+            }
+            override fun onReceive(c: Context, i: Intent) {
+                super.onReceive(c, i)
+                if (i.action == ACTION) {
+                    Repo.setQueue(c, i.getStringExtra("q") ?: QUEUES[0])
+                    updateAll(c)
+                }
+            }
+
+            companion object {
+                const val ACTION = "ua.svitlo.SET_QUEUE"
+
+                fun updateAll(c: Context) {
+                    val m = AppWidgetManager.getInstance(c)
+                    val ids = m.getAppWidgetIds(ComponentName(c, SvitloWidget::class.java))
+                    val q = Repo.queue(c)
+                    val v = RemoteViews(c.packageName, R.layout.widget)
+                    v.setTextViewText(R.id.title, "Черга $q")
+                    listOf(R.id.tab1 to 0, R.id.tab2 to 1).forEach { (id, idx) ->
+                        v.setInt(id, "setBackgroundResource", if (QUEUES[idx] == q) R.drawable.tab_on else R.drawable.tab_off)
+                        val intent = Intent(c, SvitloWidget::class.java).setAction(ACTION).putExtra("q", QUEUES[idx])
+                        v.setOnClickPendingIntent(id, PendingIntent.getBroadcast(c, idx, intent,
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                    }
+                    val data = Repo.cached(c, q)
+                    if (data != null) v.setImageViewBitmap(R.id.chart, draw(data.second))
+                    val t = Repo.ts(c)
+                    val time = if (t > 0) SimpleDateFormat("dd.MM HH:mm", Locale("uk")).format(Date(t)) else "—"
+                    val today = SimpleDateFormat("dd.MM.yyyy", Locale.US).format(Date())
+                    val old = if (data != null && data.first != today) " · графік від ${data.first.take(5)}" else ""
+                    v.setTextViewText(R.id.status,
+                        if (data == null) "Немає даних. Потрібен інтернет."
+                        else if (Repo.online(c)) "Оновлено $time$old"
+                        else "Офлайн · збережено $time$old")
+                    ids.forEach { m.updateAppWidget(it, v) }
+                }
+
+                private fun draw(s: String): Bitmap {
+                    val w = 960; val h = 220; val bottom = 170f
+                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    val cv = Canvas(bmp); val p = Paint(Paint.ANTI_ALIAS_FLAG)
+                    val cw = w / 48f
+                    for (i in 0 until 48) {
+                        p.color = when (s.getOrElse(i) { '3' }) { '0' -> C_OFF; '2' -> C_MAYBE; '1' -> C_ON; else -> C_NONE }
+                        cv.drawRect(i * cw + 1, 20f, (i + 1) * cw - 1, bottom, p)
+                    }
+                    p.color = 0xFF9CA3AF.toInt(); p.textSize = 28f
+                    for (hr in listOf(0, 6, 12, 18)) cv.drawText("%02d".format(hr), hr * 2 * cw + 2, h - 8f, p)
+                    val now = Calendar.getInstance()
+                    val x = (now.get(Calendar.HOUR_OF_DAY) + now.get(Calendar.MINUTE) / 60f) * 2 * cw
+                    p.color = 0xFFFFFFFF.toInt(); p.strokeWidth = 5f
+                    cv.drawLine(x, 0f, x, bottom + 8f, p)
+                    return bmp
+                }
+            }
+        }
+        EOF_FILE
+        gradle assembleDebug --no-daemon
+    - uses: actions/upload-artifact@v4
+      with:
+        name: svitlo-apk
+        path: app/build/outputs/apk/debug/app-debug.apk
+        
