@@ -1,4 +1,3 @@
-
 name: Build APK
 'on':
   workflow_dispatch:
@@ -75,8 +74,8 @@ jobs:
         mkdir -p app/src/main/res/xml
         cat > app/src/main/res/xml/widget_info.xml <<'EOF_FILE'
         <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-            android:minWidth="250dp" android:minHeight="110dp"
-            android:targetCellWidth="4" android:targetCellHeight="2"
+            android:minWidth="250dp" android:minHeight="180dp"
+            android:targetCellWidth="4" android:targetCellHeight="3"
             android:updatePeriodMillis="1800000"
             android:initialLayout="@layout/widget"
             android:resizeMode="horizontal|vertical"/>
@@ -85,43 +84,41 @@ jobs:
         cat > app/src/main/res/layout/widget.xml <<'EOF_FILE'
         <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
             android:layout_width="match_parent" android:layout_height="match_parent"
-            android:orientation="vertical" android:padding="12dp"
+            android:orientation="vertical" android:padding="10dp"
             android:background="@drawable/bg">
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:gravity="center_vertical" android:orientation="horizontal">
                 <TextView android:id="@+id/title" android:layout_width="0dp" android:layout_weight="1"
-                    android:layout_height="wrap_content" android:text="Черга 2.1"
-                    android:textColor="#FFFFFF" android:textSize="16sp" android:textStyle="bold"/>
+                    android:layout_height="wrap_content" android:text="Графік погодинних відключень"
+                    android:textColor="#757575" android:textSize="12sp" android:maxLines="1"/>
                 <TextView android:id="@+id/tab1" android:text="2.1"
-                    android:layout_width="48dp" android:layout_height="30dp" android:gravity="center"
-                    android:textColor="#FFFFFF" android:textStyle="bold"/>
+                    android:layout_width="44dp" android:layout_height="28dp" android:gravity="center"
+                    android:textStyle="bold"/>
                 <TextView android:id="@+id/tab2" android:text="6.1"
-                    android:layout_width="48dp" android:layout_height="30dp" android:gravity="center"
-                    android:layout_marginStart="6dp" android:textColor="#FFFFFF" android:textStyle="bold"/>
+                    android:layout_width="44dp" android:layout_height="28dp" android:gravity="center"
+                    android:layout_marginStart="6dp" android:textStyle="bold"/>
             </LinearLayout>
             <ImageView android:id="@+id/chart" android:layout_width="match_parent"
-                android:layout_height="0dp" android:layout_weight="1" android:layout_marginTop="8dp"
-                android:scaleType="fitCenter"/>
-            <TextView android:id="@+id/status" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:textColor="#9CA3AF" android:textSize="11sp"/>
+                android:layout_height="0dp" android:layout_weight="1" android:layout_marginTop="6dp"
+                android:scaleType="fitStart"/>
         </LinearLayout>
         EOF_FILE
         mkdir -p app/src/main/res/drawable
         cat > app/src/main/res/drawable/bg.xml <<'EOF_FILE'
         <shape xmlns:android="http://schemas.android.com/apk/res/android">
-            <solid android:color="#111827"/><corners android:radius="20dp"/>
+            <solid android:color="#FFFFFF"/><corners android:radius="20dp"/>
         </shape>
         EOF_FILE
         mkdir -p app/src/main/res/drawable
         cat > app/src/main/res/drawable/tab_on.xml <<'EOF_FILE'
         <shape xmlns:android="http://schemas.android.com/apk/res/android">
-            <solid android:color="#2563EB"/><corners android:radius="10dp"/>
+            <solid android:color="#EA6A2B"/><corners android:radius="8dp"/>
         </shape>
         EOF_FILE
         mkdir -p app/src/main/res/drawable
         cat > app/src/main/res/drawable/tab_off.xml <<'EOF_FILE'
         <shape xmlns:android="http://schemas.android.com/apk/res/android">
-            <solid android:color="#374151"/><corners android:radius="10dp"/>
+            <solid android:color="#EEEEEE"/><corners android:radius="8dp"/>
         </shape>
         EOF_FILE
         mkdir -p app/src/main/java/ua/svitlo
@@ -151,7 +148,6 @@ jobs:
         import android.widget.RemoteViews
         import androidx.work.*
         import org.json.JSONArray
-        import org.json.JSONObject
         import java.net.URL
         import java.text.SimpleDateFormat
         import java.util.*
@@ -160,55 +156,53 @@ jobs:
         const val API = "https://be-svitlo.oe.if.ua/schedule-by-queue?queue="
         val QUEUES = listOf("2.1", "6.1")
 
-        const val C_ON = 0xFF22C55E.toInt()    // світло є
-        const val C_OFF = 0xFFEF4444.toInt()   // відключення
-        const val C_MAYBE = 0xFFF59E0B.toInt() // інший статус
-        const val C_NONE = 0xFF4B5563.toInt()  // графік не опубліковано
+        val ORANGE = 0xFFEA6A2B.toInt()
+        val CRIMSON = 0xFFBC2748.toInt()
+        val GRAY = 0xFF8A8A8A.toInt()
+
+        class Day(val date: String, val created: String, val iv: List<Pair<Int, Int>>)
 
         fun mins(s: String): Int { val p = s.trim().split(":"); return p[0].toInt() * 60 + p[1].toInt() }
+        val DF = SimpleDateFormat("dd.MM.yyyy", Locale.US)
 
-        /** JSON API -> (дата, 48 символів по 30 хв: '1' є, '0' нема, '2' інше, '3' нема графіка) */
-        fun parse(body: String, q: String): Pair<String, String> {
+        /** Дні від сьогодні й далі з інтервалами відключень для черги q. */
+        fun days(body: String, q: String): List<Day> {
             val arr = JSONArray(body)
-            val today = SimpleDateFormat("dd.MM.yyyy", Locale.US).format(Date())
-            var day: JSONObject? = null
+            val todayStart = DF.parse(DF.format(Date()))!!
+            val out = mutableListOf<Day>()
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
-                if (o.optString("eventDate") == today) day = o
+                val date = o.optString("eventDate")
+                val d = try { DF.parse(date)!! } catch (e: Exception) { continue }
+                if (d.before(todayStart)) continue
+                val list = o.optJSONObject("queues")?.optJSONArray(q) ?: JSONArray()
+                val iv = (0 until list.length()).map {
+                    val x = list.getJSONObject(it); mins(x.getString("from")) to mins(x.getString("to"))
+                }
+                out.add(Day(date, o.optString("createdAt"), iv))
             }
-            if (day == null && arr.length() > 0) day = arr.getJSONObject(0)
-            if (day == null) return today to "3".repeat(48)
-            val cells = CharArray(48) { '1' }
-            val list = day.optJSONObject("queues")?.optJSONArray(q) ?: JSONArray()
-            for (i in 0 until list.length()) {
-                val it = list.getJSONObject(i)
-                val a = mins(it.getString("from")); val b = mins(it.getString("to"))
-                val ch = if (it.optInt("status", 1) == 1) '0' else '2'
-                for (c in 0 until 48) if (c * 30 < b && (c + 1) * 30 > a) cells[c] = ch
-            }
-            return day.optString("eventDate", today) to String(cells)
+            return out.sortedBy { DF.parse(it.date) }
         }
 
         object Repo {
             private fun p(c: Context) = c.getSharedPreferences("svitlo", Context.MODE_PRIVATE)
             fun queue(c: Context) = p(c).getString("q", QUEUES[0])!!
             fun setQueue(c: Context, q: String) = p(c).edit().putString("q", q).apply()
-            fun cached(c: Context, q: String): Pair<String, String>? {
-                val s = p(c).getString("d_$q", null) ?: return null
-                return s.substringBefore("|") to s.substringAfter("|")
-            }
-            fun ts(c: Context) = p(c).getLong("ts", 0)
+            fun day(c: Context) = p(c).getInt("day", 0)
+            fun setDay(c: Context, d: Int) = p(c).edit().putInt("day", d).apply()
+            fun raw(c: Context, q: String) = p(c).getString("raw_$q", null)
             fun online(c: Context) = p(c).getBoolean("ok", false)
 
-            /** Без інтернету кеш не чіпаємо. */
+            /** Без інтернету збережені дані не чіпаємо. */
             fun refresh(c: Context) {
                 try {
                     for (q in QUEUES) {
                         val conn = URL(API + q).openConnection().apply { connectTimeout = 10000; readTimeout = 10000 }
-                        val (d, s) = parse(conn.getInputStream().bufferedReader().readText(), q)
-                        p(c).edit().putString("d_$q", "$d|$s").apply()
+                        val body = conn.getInputStream().bufferedReader().readText()
+                        JSONArray(body) // перевірка
+                        p(c).edit().putString("raw_$q", body).apply()
                     }
-                    p(c).edit().putLong("ts", System.currentTimeMillis()).putBoolean("ok", true).apply()
+                    p(c).edit().putBoolean("ok", true).apply()
                 } catch (_: Exception) {
                     p(c).edit().putBoolean("ok", false).apply()
                 }
@@ -236,55 +230,103 @@ jobs:
             }
             override fun onReceive(c: Context, i: Intent) {
                 super.onReceive(c, i)
-                if (i.action == ACTION) {
-                    Repo.setQueue(c, i.getStringExtra("q") ?: QUEUES[0])
-                    updateAll(c)
+                when (i.action) {
+                    ACTION_Q -> { Repo.setQueue(c, i.getStringExtra("q") ?: QUEUES[0]); Repo.setDay(c, 0); updateAll(c) }
+                    ACTION_DAY -> { Repo.setDay(c, Repo.day(c) + 1); updateAll(c) }
                 }
             }
 
             companion object {
-                const val ACTION = "ua.svitlo.SET_QUEUE"
+                const val ACTION_Q = "ua.svitlo.SET_QUEUE"
+                const val ACTION_DAY = "ua.svitlo.NEXT_DAY"
+
+                private fun pi(c: Context, code: Int, i: Intent) = PendingIntent.getBroadcast(c, code, i,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
                 fun updateAll(c: Context) {
                     val m = AppWidgetManager.getInstance(c)
                     val ids = m.getAppWidgetIds(ComponentName(c, SvitloWidget::class.java))
                     val q = Repo.queue(c)
                     val v = RemoteViews(c.packageName, R.layout.widget)
-                    v.setTextViewText(R.id.title, "Черга $q")
                     listOf(R.id.tab1 to 0, R.id.tab2 to 1).forEach { (id, idx) ->
-                        v.setInt(id, "setBackgroundResource", if (QUEUES[idx] == q) R.drawable.tab_on else R.drawable.tab_off)
-                        val intent = Intent(c, SvitloWidget::class.java).setAction(ACTION).putExtra("q", QUEUES[idx])
-                        v.setOnClickPendingIntent(id, PendingIntent.getBroadcast(c, idx, intent,
-                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                        val sel = QUEUES[idx] == q
+                        v.setInt(id, "setBackgroundResource", if (sel) R.drawable.tab_on else R.drawable.tab_off)
+                        v.setInt(id, "setTextColor", if (sel) 0xFFFFFFFF.toInt() else 0xFF444444.toInt())
+                        v.setOnClickPendingIntent(id, pi(c, idx,
+                            Intent(c, SvitloWidget::class.java).setAction(ACTION_Q).putExtra("q", QUEUES[idx])))
                     }
-                    val data = Repo.cached(c, q)
-                    if (data != null) v.setImageViewBitmap(R.id.chart, draw(data.second))
-                    val t = Repo.ts(c)
-                    val time = if (t > 0) SimpleDateFormat("dd.MM HH:mm", Locale("uk")).format(Date(t)) else "—"
-                    val today = SimpleDateFormat("dd.MM.yyyy", Locale.US).format(Date())
-                    val old = if (data != null && data.first != today) " · графік від ${data.first.take(5)}" else ""
-                    v.setTextViewText(R.id.status,
-                        if (data == null) "Немає даних. Потрібен інтернет."
-                        else if (Repo.online(c)) "Оновлено $time$old"
-                        else "Офлайн · збережено $time$old")
+                    v.setOnClickPendingIntent(R.id.chart, pi(c, 10, Intent(c, SvitloWidget::class.java).setAction(ACTION_DAY)))
+                    val list = try { Repo.raw(c, q)?.let { days(it, q) } } catch (e: Exception) { null }
+                    val bmp = if (list.isNullOrEmpty()) empty() else {
+                        val idx = Repo.day(c) % list.size
+                        draw(list[idx], q, Repo.online(c), list.size > 1)
+                    }
+                    v.setImageViewBitmap(R.id.chart, bmp)
                     ids.forEach { m.updateAppWidget(it, v) }
                 }
 
-                private fun draw(s: String): Bitmap {
-                    val w = 960; val h = 220; val bottom = 170f
-                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                    val cv = Canvas(bmp); val p = Paint(Paint.ANTI_ALIAS_FLAG)
-                    val cw = w / 48f
-                    for (i in 0 until 48) {
-                        p.color = when (s.getOrElse(i) { '3' }) { '0' -> C_OFF; '2' -> C_MAYBE; '1' -> C_ON; else -> C_NONE }
-                        cv.drawRect(i * cw + 1, 20f, (i + 1) * cw - 1, bottom, p)
+                private fun paint(size: Float, color: Int, bold: Boolean = false) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    this.color = color; textSize = size
+                    typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                }
+
+                private fun Canvas.center(t: String, cx: Float, y: Float, p: Paint) {
+                    p.textAlign = Paint.Align.CENTER; drawText(t, cx, y, p); p.textAlign = Paint.Align.LEFT
+                }
+
+                private fun empty(): Bitmap {
+                    val b = Bitmap.createBitmap(900, 200, Bitmap.Config.ARGB_8888)
+                    Canvas(b).center("Немає даних. Потрібен інтернет.", 450f, 100f, paint(36f, GRAY))
+                    return b
+                }
+
+                private fun hhmm(m: Int) = "%02d:%02d".format(m / 60 % 24, m % 60)
+
+                private fun draw(d: Day, q: String, online: Boolean, multi: Boolean): Bitmap {
+                    val W = 900; val pad = 20f
+                    val n = maxOf(d.iv.size, 1)
+                    val H = 270 + n * 112 + 70
+                    val bmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
+                    val cv = Canvas(bmp)
+                    // бейдж дати
+                    cv.drawRoundRect(pad, 10f, pad + 320f, 86f, 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ORANGE })
+                    cv.center(d.date, pad + 160f, 66f, paint(44f, 0xFFFFFFFF.toInt()))
+                    val now = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+                    cv.drawText("Станом на $now" + if (multi) "  ›" else "", pad, 130f, paint(30f, 0xFF222222.toInt()))
+                    // бейдж черги
+                    val qx = W - pad - 170f
+                    cv.drawRoundRect(qx, 10f, qx + 170f, 180f, 18f, 18f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ORANGE })
+                    cv.center(q, qx + 85f, 130f, paint(100f, 0xFFFFFFFF.toInt()))
+                    val pp = paint(34f, 0xFF222222.toInt()); pp.textAlign = Paint.Align.RIGHT
+                    cv.drawText("Підчерга", W - pad, 222f, pp)
+                    cv.drawText("Відключення", pad, 262f, paint(40f, 0xFF222222.toInt()))
+                    // рядки
+                    var y = 282f
+                    if (d.iv.isEmpty()) {
+                        cv.drawText("Відключень не заплановано", pad, y + 60f, paint(38f, 0xFF2E9E4F.toInt()))
+                        y += 112f
                     }
-                    p.color = 0xFF9CA3AF.toInt(); p.textSize = 28f
-                    for (hr in listOf(0, 6, 12, 18)) cv.drawText("%02d".format(hr), hr * 2 * cw + 2, h - 8f, p)
-                    val now = Calendar.getInstance()
-                    val x = (now.get(Calendar.HOUR_OF_DAY) + now.get(Calendar.MINUTE) / 60f) * 2 * cw
-                    p.color = 0xFFFFFFFF.toInt(); p.strokeWidth = 5f
-                    cv.drawLine(x, 0f, x, bottom + 8f, p)
+                    for ((a, b) in d.iv) {
+                        val r = RectF(pad, y, W - pad, y + 96f)
+                        val box = 200f
+                        cv.save()
+                        val path = Path().apply { addRoundRect(r, 16f, 16f, Path.Direction.CW) }
+                        cv.clipPath(path)
+                        cv.drawRect(r, Paint().apply { color = CRIMSON })
+                        cv.drawRect(r.right - box, r.top, r.right, r.bottom, Paint().apply { color = 0xFFFFFFFF.toInt() })
+                        cv.restore()
+                        cv.drawRoundRect(r, 16f, 16f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = CRIMSON; style = Paint.Style.STROKE; strokeWidth = 5f })
+                        cv.drawText("${hhmm(a)}  ——  ${hhmm(b)}", pad + 28f, y + 66f, paint(52f, 0xFFFFFFFF.toInt()))
+                        val dur = b - a; val h = dur / 60; val mm = dur % 60
+                        val cx = r.right - box / 2; val tp = paint(30f, CRIMSON)
+                        if (h > 0 && mm > 0) { cv.center("$h год", cx, y + 42f, tp); cv.center("$mm хв", cx, y + 78f, tp) }
+                        else cv.center(if (h > 0) "$h год" else "$mm хв", cx, y + 60f, tp)
+                        y += 112f
+                    }
+                    var upd = "Оновлено ${d.created}"
+                    if (!online) upd += " · офлайн"
+                    cv.center(upd, W / 2f, y + 36f, paint(30f, GRAY))
                     return bmp
                 }
             }
